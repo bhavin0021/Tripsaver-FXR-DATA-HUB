@@ -1,0 +1,78 @@
+# Builds the TripSaver FXR Data Hub Windows app on GitHub's own Windows computer
+# whenever app-source.zip changes (or when "Run workflow" is clicked), then puts
+# the installer and the portable app on the project's Releases page.
+name: Build Windows app
+
+on:
+  push:
+    branches: [main]
+    paths: ["app-source.zip", ".github/workflows/build-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Get the files
+        uses: actions/checkout@v4
+
+      - name: Unzip the app source
+        shell: pwsh
+        run: |
+          Expand-Archive -Path app-source.zip -DestinationPath unpacked -Force
+          $pkg = Get-ChildItem -Path unpacked -Recurse -Filter package.json -File |
+                 Where-Object { $_.FullName -notmatch '\\node_modules\\' } |
+                 Sort-Object { $_.FullName.Length } | Select-Object -First 1
+          if (-not $pkg) { throw "app-source.zip has no package.json inside." }
+          $dir = $pkg.DirectoryName
+          $version = (Get-Content $pkg.FullName -Raw | ConvertFrom-Json).version
+          "APP_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Building version $version from $dir"
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install packages
+        working-directory: ${{ env.APP_DIR }}
+        run: npm install --include=dev --no-audit --no-fund
+
+      - name: Run tests
+        working-directory: ${{ env.APP_DIR }}
+        run: npm test
+
+      - name: Build the installer and portable app
+        working-directory: ${{ env.APP_DIR }}
+        run: npm run dist
+
+      - name: Collect the two app files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $rel = Join-Path $env:APP_DIR "release"
+          Copy-Item (Join-Path $rel "TripSaver-FXR-Data-Hub-Setup-$env:APP_VERSION.exe") out/
+          Copy-Item (Join-Path $rel "TripSaver-FXR-Data-Hub-$env:APP_VERSION-portable.exe") out/
+          Get-ChildItem out
+
+      - name: Put the app on the Releases page
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: TripSaver FXR Data Hub ${{ env.APP_VERSION }}
+          body: |
+            Download one of the files below:
+            - **TripSaver-FXR-Data-Hub-Setup-${{ env.APP_VERSION }}.exe**: installs the app for you (no admin rights needed).
+            - **TripSaver-FXR-Data-Hub-${{ env.APP_VERSION }}-portable.exe**: runs without installing.
+          files: out/*.exe
+          fail_on_unmatched_files: true
+          make_latest: true
